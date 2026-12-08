@@ -31,6 +31,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.LinearGradientShader
@@ -167,6 +168,9 @@ object GlassTopAppBarDefaults {
     /** How far the band reaches past the bottom of the bar. */
     val BandOverhang: Dp = 10.dp
 
+    /** Distance over which the band fades out at the bar's bottom edge, ending at that edge. */
+    val ClearEndFade: Dp = 32.dp
+
     @Composable
     @ReadOnlyComposable
     private fun isDarkTheme(): Boolean = MiuixTheme.colorScheme.background.luminance() < 0.5f
@@ -205,6 +209,35 @@ private class TopAppBarFixedFadeBrush(
             colors = band.colors,
             colorStops = TopAppBarBandBrush.stops,
         )
+    }
+}
+
+/**
+ * Alpha mask that fades the progressive band to transparent over [fadePx], ending [endPx] above
+ * the band's bottom. The smoothstep keeps the clear end's alpha slope at zero.
+ */
+private class ClearEndMaskBrush(
+    private val endPx: Float,
+    private val fadePx: Float,
+) : ShaderBrush() {
+    override fun createShader(size: Size): Shader {
+        val bottom = (size.height - endPx).fastCoerceAtLeast(1f)
+        val top = (bottom - fadePx).fastCoerceAtLeast(0f)
+        return LinearGradientShader(
+            from = Offset(0f, top),
+            to = Offset(0f, bottom),
+            colors = colors,
+            colorStops = stops,
+        )
+    }
+
+    companion object {
+        private const val STEPS = 12
+        private val stops = List(STEPS + 1) { it / STEPS.toFloat() }
+        private val colors = stops.map { t ->
+            val eased = t * t * (3f - 2f * t)
+            Color.White.copy(alpha = 1f - eased)
+        }
     }
 }
 
@@ -407,6 +440,8 @@ fun GlassTopAppBar(
                 progressiveBackdrop = progressiveBackdrop,
                 bandProgress = bandProgress,
                 backgroundAlpha = backgroundAlpha,
+                bandOverhang = bandOverhang,
+                clearEndFade = measurements.bottomContentHeight == 0,
                 hasButtonBackdropConsumers = hasButtonBackdropConsumers,
                 keepMaterial = keepMaterial,
                 measurements = measurements,
@@ -516,6 +551,8 @@ private fun ProgressiveTopAppBarBand(
     progressiveBackdrop: LayerBackdrop,
     bandProgress: () -> Float,
     backgroundAlpha: () -> Float,
+    bandOverhang: Dp,
+    clearEndFade: Boolean,
     hasButtonBackdropConsumers: Boolean,
     keepMaterial: Boolean,
     measurements: GlassTopAppBarMeasurements,
@@ -542,6 +579,12 @@ private fun ProgressiveTopAppBarBand(
             bandProgress() * currentBgAlpha().fastCoerceIn(0f, 1f) > 0.001f
         }
     }
+    val density = LocalDensity.current
+    val overhangPx = with(density) { bandOverhang.toPx().fastCoerceAtLeast(0f) }
+    val fadePx = with(density) { GlassTopAppBarDefaults.ClearEndFade.toPx().fastCoerceAtLeast(0f) }
+    val clearEndMask = remember(overhangPx, fadePx) {
+        ClearEndMaskBrush(endPx = overhangPx, fadePx = fadePx)
+    }
     val backdropCaptureModifier = if (hasButtonBackdropConsumers && (keepMaterial || bandActive)) {
         Modifier
             .onGloballyPositioned(onBackgroundCoordinates)
@@ -565,13 +608,16 @@ private fun ProgressiveTopAppBarBand(
                 drawContent()
                 if (bandActive) {
                     drawRect(brush = scrimBrush)
+                    if (clearEndFade) {
+                        drawRect(brush = clearEndMask, blendMode = BlendMode.DstIn)
+                    }
                 }
             },
     )
 }
 
 private class GlassTopAppBarMeasurements {
-    var bottomContentHeight: Int = 0
+    var bottomContentHeight: Int by mutableIntStateOf(0)
     var progressiveStartFraction: Float by mutableFloatStateOf(0f)
 }
 
